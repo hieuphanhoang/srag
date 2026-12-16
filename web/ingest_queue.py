@@ -6,6 +6,9 @@ currently running: the in-flight job is cooperatively cancelled at its next
 pipeline checkpoint, requeued (status ``paused``) for automatic retry, and the
 requested folder starts immediately. Re-running an ingest is safe because
 chunk IDs are deterministic (upsert, not duplicate).
+
+An ``ingest`` task re-converts every file; a ``sync`` task only processes files
+changed since they were last indexed (and removes chunks of deleted files).
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ class IngestTask:
     task_id: str
     folder_id: int
     folder_path: str
-    kind: str = "ingest"  # "ingest" | "sync" — both run a full (idempotent) re-ingest today
+    kind: str = "ingest"  # "ingest" (re-convert every file) | "sync" (changed files only)
     status: str = TaskStatus.PENDING
     files_done: int = 0
     files_total: int = 0
@@ -112,6 +115,19 @@ class IngestQueue:
             self._folder_tasks.setdefault(folder_id, []).append(task.task_id)
         self._wake.set()
         return task.task_id
+
+    def push_sync(self, folder_id: int, folder_path: str) -> str:
+        """Queue a sync for *folder_id* unless it already has a task pending or running.
+
+        Used by the automatic scheduler, so a folder slower to ingest than
+        the sync interval doesn't pile up duplicate tasks. Returns the ID of
+        the new or already-queued task.
+        """
+        with self._lock:
+            for task_id in reversed(self._folder_tasks.get(folder_id, [])):
+                if self._tasks[task_id].status in (TaskStatus.PENDING, TaskStatus.RUNNING, TaskStatus.PAUSED):
+                    return task_id
+        return self.push(folder_id, folder_path, kind="sync")
 
     def prioritize(self, folder_id: int, folder_path: str, kind: str = "ingest") -> str:
         """Preempt the queue so *folder_id* runs next.
@@ -217,12 +233,16 @@ class IngestQueue:
                 cancel_flag=(lambda: cancel_event.is_set()) if cancel_event else None,
                 batch_size=get_config().pipeline_embed_batch_size,
                 on_progress=on_progress,
+                force=task.kind != "sync",
             )
             with self._lock:
                 task.status = TaskStatus.COMPLETED
                 task.chunks_done = result.chunks_created
-                task.files_total = task.files_total or result.files_processed + result.files_failed
-                task.message = f"{result.files_processed} file(s), {result.chunks_created} chunk(s)"
+                task.files_total = task.files_total or result.files_processed + result.files_failed + result.files_skipped
+                task.message = (
+                    f"{result.files_processed} file(s) updated, {result.files_skipped} unchanged, "
+                    f"{result.files_removed} removed, {result.chunks_created} chunk(s)"
+                )
                 task.error = "; ".join(result.errors) if result.errors and result.files_failed else None
                 task.updated_at = time.time()
             registry.update_folder_metadata(

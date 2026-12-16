@@ -260,21 +260,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict]:
     """Startup/shutdown sequencing for all services.
 
     Startup  : config -> embedder -> store -> registry -> converter -> ingest queue worker
-    Shutdown : stop ingest worker, close registry
+               -> sync scheduler (if ``sync.auto_start``)
+    Shutdown : stop sync scheduler, stop ingest worker, close registry
     """
     logger.info("[startup] SRAG initializing...")
-    get_config()
+    cfg = get_config()
     get_embedder()
     get_store()
     get_registry()
     get_converter()
 
     from web.ingest_queue import get_ingest_queue
+    from web.sync_scheduler import SyncScheduler
     get_ingest_queue().start()
+
+    scheduler = None
+    if cfg.sync_auto_start:
+        scheduler = SyncScheduler(cfg.folders_db_path, cfg.sync_interval_minutes)
+        scheduler.start()
 
     yield  # ── server runs here ───────────────────────────────────────
 
     logger.info("[shutdown] SRAG shutting down...")
+    if scheduler is not None:
+        scheduler.stop()
     get_ingest_queue().stop()
 
     global _registry

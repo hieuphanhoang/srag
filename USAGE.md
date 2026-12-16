@@ -61,7 +61,7 @@ Overview of the system: registered folder count, total chunks, ChromaDB connecti
 
 Manage document folders for ingestion:
 - **Register** — enter a folder path; ingestion is enqueued automatically
-- **Ingest / Sync** — re-run ingestion, or run an incremental sync (new/modified/deleted files)
+- **Ingest / Sync** — *Ingest* re-converts every file (use after a converter upgrade); *Sync* only re-processes new/modified files and removes chunks of deleted ones. Syncs also run automatically when the server starts and every `sync.interval_minutes` (see Configuration)
 - **Prioritize** — preempt the ingest queue so this folder runs next (the currently-running job, if any, pauses and re-queues automatically — safe, since re-ingest is idempotent)
 - **Remove** — unregister a folder and delete its ChromaDB collection
 - **Toggle excluded / single-search** — exclude a folder from search, or restrict search to just that one folder
@@ -130,7 +130,7 @@ Ingest a folder directly, without the web server:
 uv run python -m ingest.pipeline "C:\Data\my_documents"
 ```
 
-Sequence: scan folder → convert files (via the `markitdown` CLI, resolved from this project's own venv; PDFs with scanned pages are OCR'd page by page instead) → chunk text (768 tokens, 64 overlap by default) → embed via Ollama → upsert into ChromaDB. Chunk IDs are deterministic (SHA-256 of source path + index + content), so re-running is idempotent — it upserts rather than duplicating.
+Sequence: scan folder → convert files (via the `markitdown` CLI, resolved from this project's own venv; PDFs with scanned pages are OCR'd page by page instead) → chunk text (768 tokens, 64 overlap by default) → embed via Ollama → upsert into ChromaDB. Chunk IDs are deterministic (SHA-256 of source path + index + content), so re-running is idempotent — it upserts rather than duplicating. Each chunk also records its file's modification time and size: a re-run skips unchanged files, replaces the chunks of changed files, and deletes the chunks of files that are gone. A folder that no longer exists fails the task instead of being treated as empty, so its index is kept.
 
 ## MCP Server
 
@@ -188,8 +188,8 @@ All settings are in `config.yaml`:
 | `anthropic.base_url` | `""` (api.anthropic.com) | Set for a self-hosted/proxied Anthropic endpoint |
 | `enrichment.enabled` | `false` | Whether ingestion enriches chunks with LLM-generated metadata |
 | `enrichment.workers` | `1` | Concurrent enrichment workers |
-| `sync.interval_minutes` | `30` | Background sync interval (if a scheduler consumes this — see note below) |
-| `sync.auto_start` | `true` | — |
+| `sync.interval_minutes` | `30` | Minutes between automatic syncs of all registered folders (`0` = only at startup) |
+| `sync.auto_start` | `true` | Sync all registered folders when the web server starts, then on the interval above |
 | `pipeline.embed_batch_size` | `50` | Chunks per embedding batch during ingest |
 | `pipeline.max_retries` | `3` | Retry count for transient failures |
 | `logging.level` | `INFO` | Log level (DEBUG, INFO, WARNING, ERROR) |
@@ -197,7 +197,7 @@ All settings are in `config.yaml`:
 
 Any `llm.*` stage pointed at `ollama/...` degrades gracefully (logs a warning, skips that stage) if the model isn't pulled — search itself never depends on these, only rewrite/rerank/enrichment do. `anthropic/...` specs require `ANTHROPIC_API_KEY` to be set.
 
-> **Note**: `sync.*` config exists and is read, but nothing in the live web app currently runs a background scheduler off it — `ingest/sync.py`'s `full_sync`/`incremental_sync`/`smart_sync` are fully implemented and integration-tested, but the web UI's "Sync" button and the ingest queue call the ingest pipeline directly rather than going through a scheduled loop.
+> **Note**: automatic syncs run only in the web server (`run.bat`/`run.sh`), not in the standalone MCP server. A sync compares each file's modification time and size with what was indexed, so a pass over an unchanged folder does no converting or embedding. Edits made while the server is stopped are picked up at the next start.
 
 Environment variable overrides (take precedence over `config.yaml`):
 
@@ -272,6 +272,7 @@ srag/
 │   ├── routes.py               # REST API endpoints (16)
 │   ├── dependencies.py         # shared singletons, lifespan, run_search()
 │   ├── ingest_queue.py         # background worker: sequential ingest with prioritize()
+│   ├── sync_scheduler.py       # automatic sync of all folders at startup + every sync.interval_minutes
 │   └── static/                 # SPA (index.html, style.css, app.js)
 └── tests/                      # pytest suite
 ```
