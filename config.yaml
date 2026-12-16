@@ -3,6 +3,7 @@ chromadb_tenant: "default_tenant"
 chromadb_database: "default_database"
 ollama_url: "http://localhost:11434"
 embedding_model: "qwen3-embedding-8b"
+embedding_query_instruction: "Given a search query, retrieve relevant passages that answer the query"
 server:
   port: 9000
 mcp:

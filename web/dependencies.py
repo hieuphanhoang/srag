@@ -228,7 +228,7 @@ def run_search(
     raw_results: list[SearchResult] = []
     for q in queries_to_embed:
         try:
-            query_embedding = embedder.embed(q)
+            query_embedding = embedder.embed_query(q)
         except Exception as exc:
             logger.error("Embedding query failed: %s", exc)
             continue

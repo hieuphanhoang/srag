@@ -173,6 +173,7 @@ All settings are in `config.yaml`:
 | `chromadb_database` | `default_database` | ChromaDB database name |
 | `ollama_url` | `http://localhost:11434` | Ollama server URL |
 | `embedding_model` | `qwen3-embedding-8b` | Embedding model name |
+| `embedding_query_instruction` | `Given a search query, …` | Instruction added to search queries (not documents), as Qwen3-Embedding expects. Set `""` for models that don't use one. Changing it needs no re-index |
 | `server.port` | `9000` | Web server port |
 | `search.top_k` | `10` | Default number of search results |
 | `search.rewrite_enabled` | `true` | Enable LLM query rewriting by default |
