@@ -188,6 +188,10 @@ class FolderRegistry:
             Path to the SQLite database file. Use ``":memory:"`` for ephemeral storage.
         """
         self._db_path = Path(db_path) if db_path != ":memory:" else None
+        if self._db_path is not None:
+            # SQLite won't create missing parent folders (e.g. %LOCALAPPDATA%\srag
+            # when chromadb_path points elsewhere and never created it).
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: sqlite3.Connection | None = None
         self._init_db()
 

@@ -165,9 +165,11 @@ async def api_remove_folder(folder_path: str):
     folder_id, cfg = _resolve_folder(registry, folder_path)
     store = get_store()
     collection_name = collection_name_for_path(cfg.path)
+    # Unregister first: a task still running for this folder then stops and
+    # cleans up after itself (see IngestQueue._run_task).
+    registry.remove_folder(folder_id)
     if store.collection_exists(collection_name):
         store.delete_collection(collection_name)
-    registry.remove_folder(folder_id)
     return {"removed": True, "path": cfg.path}
 
 
@@ -191,9 +193,8 @@ async def api_prioritize_folder(folder_path: str):
 async def api_sync_folder(folder_path: str):
     """Queue an incremental sync.
 
-    Simplification: this currently runs the same idempotent full re-ingest as
-    ``/ingest`` (safe — chunk IDs are deterministic upserts) rather than a
-    true changed-files-only diff. True incremental sync is a follow-up.
+    Only files changed since they were last indexed are re-processed;
+    chunks of deleted files are removed. ``/ingest`` re-converts everything.
     """
     registry = get_registry()
     folder_id, cfg = _resolve_folder(registry, folder_path)

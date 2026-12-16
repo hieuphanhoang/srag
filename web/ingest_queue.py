@@ -6,6 +6,9 @@ currently running: the in-flight job is cooperatively cancelled at its next
 pipeline checkpoint, requeued (status ``paused``) for automatic retry, and the
 requested folder starts immediately. Re-running an ingest is safe because
 chunk IDs are deterministic (upsert, not duplicate).
+
+An ``ingest`` task re-converts every file; a ``sync`` task only processes files
+changed since they were last indexed (and removes chunks of deleted files).
 """
 
 from __future__ import annotations
@@ -32,12 +35,16 @@ class TaskStatus:
     FAILED = "failed"
 
 
+_FINISHED = (TaskStatus.COMPLETED, TaskStatus.FAILED)
+_KEEP_FINISHED_PER_FOLDER = 5
+
+
 @dataclass
 class IngestTask:
     task_id: str
     folder_id: int
     folder_path: str
-    kind: str = "ingest"  # "ingest" | "sync" — both run a full (idempotent) re-ingest today
+    kind: str = "ingest"  # "ingest" (re-convert every file) | "sync" (changed files only)
     status: str = TaskStatus.PENDING
     files_done: int = 0
     files_total: int = 0
@@ -113,6 +120,31 @@ class IngestQueue:
         self._wake.set()
         return task.task_id
 
+    def _drop_old_tasks(self, folder_id: int) -> None:
+        """Forget all but the newest finished tasks of a folder (lock held).
+
+        Scheduled syncs add a task per folder every interval, so the history
+        would otherwise grow for as long as the server runs.
+        """
+        task_ids = self._folder_tasks[folder_id]
+        finished = [tid for tid in task_ids if self._tasks[tid].status in _FINISHED]
+        for task_id in finished[:-_KEEP_FINISHED_PER_FOLDER]:
+            task_ids.remove(task_id)
+            del self._tasks[task_id]
+
+    def push_sync(self, folder_id: int, folder_path: str) -> str:
+        """Queue a sync for *folder_id* unless it already has a task pending or running.
+
+        Used by the automatic scheduler, so a folder slower to ingest than
+        the sync interval doesn't pile up duplicate tasks. Returns the ID of
+        the new or already-queued task.
+        """
+        with self._lock:
+            for task_id in reversed(self._folder_tasks.get(folder_id, [])):
+                if self._tasks[task_id].status in (TaskStatus.PENDING, TaskStatus.RUNNING, TaskStatus.PAUSED):
+                    return task_id
+        return self.push(folder_id, folder_path, kind="sync")
+
     def prioritize(self, folder_id: int, folder_path: str, kind: str = "ingest") -> str:
         """Preempt the queue so *folder_id* runs next.
 
@@ -184,11 +216,20 @@ class IngestQueue:
                 self._wake.clear()
                 continue
 
-            self._run_task(task_id)
+            try:
+                self._run_task(task_id)
+            except Exception:  # never let one task end the only worker
+                logger.exception("Ingest task %s crashed.", task_id)
+                with self._lock:
+                    if task_id in self._queue:  # it had re-queued itself as paused
+                        self._queue.remove(task_id)
+                    self._tasks[task_id].status = TaskStatus.FAILED
+                    self._tasks[task_id].error = "Internal error, see the server log"
 
             with self._lock:
                 self._current_task_id = None
                 self._current_cancel_event = None
+                self._drop_old_tasks(self._tasks[task_id].folder_id)
 
     def _run_task(self, task_id: str) -> None:
         from web.dependencies import get_config, get_converter, get_embedder, get_store
@@ -197,6 +238,9 @@ class IngestQueue:
         cancel_event = self._current_cancel_event
         registry = FolderRegistry(get_config().folders_db_path)
         collection_name = collection_name_for_path(task.folder_path)
+
+        def folder_removed() -> bool:
+            return registry.get_folder(task.folder_id) is None
 
         registry.update_folder_metadata(task.folder_id, ingest_status="indexing", last_error=None)
 
@@ -207,22 +251,30 @@ class IngestQueue:
                 task.message = current_file
                 task.updated_at = time.time()
 
+        started = False
         try:
+            if folder_removed():
+                raise IngestCancelled("Folder was removed")
+            started = True
             result = run_ingest(
                 folder_path=task.folder_path,
                 converter=get_converter(),
                 embedder=get_embedder(),
                 store=get_store(),
                 collection_name=collection_name,
-                cancel_flag=(lambda: cancel_event.is_set()) if cancel_event else None,
+                cancel_flag=lambda: (cancel_event is not None and cancel_event.is_set()) or folder_removed(),
                 batch_size=get_config().pipeline_embed_batch_size,
                 on_progress=on_progress,
+                force=task.kind != "sync",
             )
             with self._lock:
                 task.status = TaskStatus.COMPLETED
                 task.chunks_done = result.chunks_created
-                task.files_total = task.files_total or result.files_processed + result.files_failed
-                task.message = f"{result.files_processed} file(s), {result.chunks_created} chunk(s)"
+                task.files_total = task.files_total or result.files_processed + result.files_failed + result.files_skipped
+                task.message = (
+                    f"{result.files_processed} file(s) updated, {result.files_skipped} unchanged, "
+                    f"{result.files_removed} removed, {result.chunks_created} chunk(s)"
+                )
                 task.error = "; ".join(result.errors) if result.errors and result.files_failed else None
                 task.updated_at = time.time()
             registry.update_folder_metadata(
@@ -232,6 +284,13 @@ class IngestQueue:
                 last_errors=result.errors,
             )
         except IngestCancelled:
+            if folder_removed():
+                logger.info("Task %s stopped: folder '%s' was removed.", task_id, task.folder_path)
+                with self._lock:
+                    task.status = TaskStatus.FAILED
+                    task.error = "Folder was removed"
+                    task.updated_at = time.time()
+                return
             logger.info("Task %s paused (preempted); re-queueing.", task_id)
             with self._lock:
                 task.status = TaskStatus.PAUSED
@@ -247,7 +306,16 @@ class IngestQueue:
                 task.updated_at = time.time()
             registry.update_folder_metadata(task.folder_id, ingest_status="error", last_error=str(exc))
         finally:
-            registry.close()
+            # A folder removed while this task ran may have had its collection
+            # re-created by the last upsert; don't leave it behind in search.
+            # Safe even if the path was registered again meanwhile: this is the
+            # only worker, so the new registration has not been ingested yet.
+            try:
+                if started and folder_removed():
+                    if get_store().collection_exists(collection_name):
+                        get_store().delete_collection(collection_name)
+            finally:
+                registry.close()
 
 
 # ─── Module-level singleton ────────────────────────────────────────────

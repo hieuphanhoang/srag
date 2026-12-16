@@ -107,6 +107,8 @@ class Config:
     # Ollama settings
     ollama_url: str = _DEFAULTS["ollama_url"]
     embedding_model: str = _DEFAULTS["embedding_model"]
+    # Instruction added to search queries only; "" = none (see Embedder.embed_query).
+    embedding_query_instruction: str = ""
     llm_provider: str = _DEFAULTS["llm_provider"]
     anthropic_api_key: str = ""
     # Embedding / chunking (DD-05)

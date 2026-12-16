@@ -41,6 +41,9 @@ class Embedder:
         Embedding model name (default *nomic-embed-base*).
     dimension : int | None
         Target dimension; ``None`` means infer from the model response.
+    query_instruction : str
+        Task instruction added to search queries by :meth:`embed_query`.
+        Empty (default) embeds queries as-is.
     """
 
     def __init__(
@@ -48,10 +51,12 @@ class Embedder:
         url: str = "http://localhost:11434",
         model: str = "qwen3-embedding",
         dimension: int | None = None,
+        query_instruction: str = "",
     ) -> None:
         self._url = url
         self._model = model
         self._dimension = dimension
+        self._query_instruction = query_instruction
         self._client: Any | None = None
 
     def _get_client(self) -> Any:
@@ -91,6 +96,16 @@ class Embedder:
         if self._dimension and len(vec) > self._dimension:
             vec = vec[: self._dimension]
         return vec
+
+    def embed_query(self, query: str) -> list[float]:
+        """Embed a search query, with the configured task instruction if any.
+
+        Qwen3-Embedding is trained with an instruction on the query side only;
+        documents are embedded without one, so stored vectors stay valid.
+        """
+        if self._query_instruction:
+            query = f"Instruct: {self._query_instruction}\nQuery:{query}"
+        return self.embed(query)
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Embed multiple text strings in a single Ollama call.
@@ -150,7 +165,7 @@ def get_embedder(url: str | None = None, model: str | None = None) -> "Embedder"
     cfg = load_config()
     _url = url or os.environ.get("OLLAMA_URL") or cfg.ollama_url
     _model = model or cfg.embedding_model
-    return Embedder(url=_url, model=_model)
+    return Embedder(url=_url, model=_model, query_instruction=cfg.embedding_query_instruction)
 
 
 __all__ = [
