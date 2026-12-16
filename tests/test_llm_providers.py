@@ -68,6 +68,15 @@ class TestCreateClient:
             assert isinstance(provider, OllamaProvider)
 
 
+def test_anthropic_base_url_from_config_is_used(monkeypatch):
+    from core.config import Config
+
+    cfg = Config(anthropic_base_url="http://gateway.invalid", anthropic_api_key="x" * 20)
+    monkeypatch.setattr("core.config.load_config", lambda: cfg)
+    provider = create_client("anthropic/some-model")
+    assert str(provider._client.base_url).rstrip("/") == "http://gateway.invalid"
+
+
 # ─── OllamaProvider ──────────────────────────────────────────────────
 
 class TestOllamaProvider:

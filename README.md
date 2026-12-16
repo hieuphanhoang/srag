@@ -8,13 +8,13 @@ SRAG is a standalone semantic search system: register local folders, it converts
 
 ## Tech Stack
 
-No agent framework, LLM calls go directly through the official SDKs, behind a small hand-rolled provider abstraction (`llm/base.py` + `llm/factory.py`) that picks Ollama or Anthropic per pipeline stage from a `"provider/model"` string in `config.yaml`.
+No agent framework, LLM calls go directly through the official SDKs or plain HTTP, behind a small hand-rolled provider abstraction (`llm/base.py` + `llm/factory.py`) that picks Ollama, Anthropic or an OpenAI-compatible server per pipeline stage from a `"provider/model"` string in `config.yaml`.
 
 | Concern | Library |
 |---------|---------|
 | Web server / API | FastAPI + uvicorn |
 | Vector store | ChromaDB (embedded, multi-collection) |
-| LLM providers | `anthropic` and `ollama` SDKs directly |
+| LLM providers | `anthropic` and `ollama` SDKs directly, `httpx` for OpenAI-compatible servers |
 | Document conversion | `markitdown` CLI (PDF/DOCX/PPTX/XLSX) |
 | OCR for scanned PDF pages | `pypdfium2` (render) + `rapidocr` (ONNX OCR) |
 | Tokenization/chunking | `tiktoken` |
@@ -41,7 +41,7 @@ Open http://localhost:9000 for the dashboard.
 ## Features
 
 - **Document Ingestion** — PDF (scanned pages are OCR'd automatically), DOCX, PPTX, XLSX, TXT, MD, EPUB, HTML
-- **Semantic Search** — multi-collection ChromaDB (one collection per registered folder) with optional LLM query rewrite and reranking
+- **Semantic Search** — multi-collection ChromaDB (one collection per registered folder) with optional LLM query rewrite and [reranking](USAGE.md#reranking)
 - **MCP Server** — exposes `srag_search`, `srag_ingest_file`, `srag_ingest_folder`, `srag_stats`, `srag_health` for AI assistants
 - **Web UI** — Dashboard, Local Folders, Search, Settings
 - **Configurable** — full YAML config with `SRAG_*` env var overrides and a runtime `PATCH /api/config`
@@ -90,7 +90,7 @@ srag/
 │   └── embedding.py              #   Ollama embedding client
 ├── store/                       # ChromaDB wrapper (multi-collection)
 ├── ingest/                      # scan → convert → chunk → embed → store (+ sync, retry)
-├── llm/                         # Ollama/Anthropic providers + factory + enrichment
+├── llm/                         # Ollama/Anthropic/OpenAI-compatible providers + factory + enrichment
 ├── search/                      # query rewrite, result merge, reranking
 ├── mcp_server/                  # MCP tools & stdio server
 ├── web/                         # FastAPI server, REST API, SPA UI

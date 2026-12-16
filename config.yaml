@@ -4,6 +4,8 @@ chromadb_database: "default_database"
 ollama_url: "http://localhost:11434"
 embedding_model: "qwen3-embedding-8b"
 embedding_query_instruction: "Given a search query, retrieve relevant passages that answer the query"
+embedding_num_ctx: 4096
+embedding_keep_alive: -1
 server:
   port: 9000
 mcp:
@@ -12,7 +14,7 @@ search:
   top_k: 10
   rewrite_enabled: true
   rerank_enabled: true
-  retrieval_k: 20
+  retrieval_k: 50
   final_k: 10
 chunking:
   max_tokens: 768
@@ -20,8 +22,11 @@ chunking:
 llm:
   enrichment: "ollama/qwen3-5-9b"
   rewrite: "ollama/qwen3-5-9b"
-  rerank: "ollama/qwen3-5-9b"
+  rerank: "openai/qwen4-35b-a3b"
+  rerank_effort: "low"
   eval: "ollama/qwen3-5-9b"
+openai:
+  base_url: "http://127.0.0.1:8080/v1"
 anthropic:
   base_url: ""
 enrichment:

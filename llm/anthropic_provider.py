@@ -31,6 +31,8 @@ class AnthropicProvider:
     api_key : str | None
         Anthropic API key. If ``None``, reads from the ``ANTHROPIC_API_KEY``
         environment variable. Required.
+    base_url : str | None
+        Custom API endpoint. ``None`` uses the SDK's default.
 
     Examples
     --------
@@ -43,6 +45,7 @@ class AnthropicProvider:
         self,
         model: str | None = None,
         api_key: str | None = None,
+        base_url: str | None = None,
     ) -> None:
         """Initialize the Anthropic provider."""
         try:
@@ -56,7 +59,7 @@ class AnthropicProvider:
         self._model: str = model or _DefaultConfig.DEFAULT_MODEL
 
         # api_key can be passed directly or read from env by the SDK internally.
-        self._client = anthropic.Anthropic(api_key=api_key)
+        self._client = anthropic.Anthropic(api_key=api_key, base_url=base_url)
         logger.info("Anthropic provider initialized: model=%s", self._model)
 
     def generate(self, prompt: str, max_tokens: int = 512, **kwargs: Any):
@@ -164,6 +167,11 @@ class AnthropicProvider:
                 results.append(GenerationResult(text="", model=self._model))
 
         return results
+
+    def check(self) -> None:
+        """Raise ``RuntimeError`` if no API key is set (makes no API call)."""
+        if not self._client.api_key:
+            raise RuntimeError("Anthropic API key is not set")
 
     @property
     def model_name(self) -> str:

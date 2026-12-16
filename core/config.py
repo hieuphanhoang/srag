@@ -109,6 +109,12 @@ class Config:
     embedding_model: str = _DEFAULTS["embedding_model"]
     # Instruction added to search queries only; "" = none (see Embedder.embed_query).
     embedding_query_instruction: str = ""
+    # Context window for embedding; None = Ollama's default (about 3 GB more
+    # GPU memory for the 8B model, for text longer than any chunk).
+    embedding_num_ctx: Optional[int] = None
+    # How long Ollama keeps the model loaded: -1 = always, "5m", ...;
+    # None = Ollama's default.
+    embedding_keep_alive: Any = None
     llm_provider: str = _DEFAULTS["llm_provider"]
     anthropic_api_key: str = ""
     # Embedding / chunking (DD-05)
@@ -132,7 +138,9 @@ class Config:
     llm_max_tokens: int = 2048
     llm_enrichment: str = "anthropic/claude-sonnet-5"
     llm_rewrite: str = "ollama/qwen3:4b"
-    llm_rerank: str = "anthropic/claude-sonnet-5"
+    # Local by default: reranking sends document text to this model.
+    llm_rerank: str = "openai/qwen4-35b-a3b"
+    llm_rerank_effort: str = "low"
     llm_eval: str = "anthropic/claude-sonnet-5"
 
     # Server settings (from config.yaml server section)
@@ -147,7 +155,7 @@ class Config:
     # Search settings (from config.yaml search section)
     search_rewrite_enabled: bool = True
     search_rerank_enabled: bool = True
-    search_retrieval_k: int = 20
+    search_retrieval_k: int = 50
     search_final_k: int = 10
 
     # Chunking settings (from config.yaml chunking section)
@@ -156,6 +164,9 @@ class Config:
 
     # Anthropic settings (from config.yaml anthropic section)
     anthropic_base_url: str = ""
+
+    # OpenAI-compatible server (from config.yaml openai section), e.g. Basalt
+    openai_base_url: str = "http://127.0.0.1:8080/v1"
 
     # Enrichment settings (from config.yaml enrichment section)
     enrichment_enabled: bool = False
@@ -343,7 +354,7 @@ def load_config(yaml_path: str = "config.yaml") -> Config:
         nested_sections = {
             "server": "server_", "chromadb": "chromadb_", "ingest": "ingest_",
             "search": "search_", "llm": "llm_", "logging": "log_", "mcp": "mcp_",
-            "chunking": "chunking_", "anthropic": "anthropic_", "enrichment": "enrichment_",
+            "chunking": "chunking_", "anthropic": "anthropic_", "openai": "openai_", "enrichment": "enrichment_",
             "sync": "sync_", "pipeline": "pipeline_",
         }
         flat = {}
@@ -356,8 +367,8 @@ def load_config(yaml_path: str = "config.yaml") -> Config:
                 flat[key] = val
         config_dict.update(flat)
     else:
-        # YAML not found — log warning and use defaults + env vars only
-        print(f"Warning: {yaml_path} not found, using default values.")
+        # stderr, not stdout: stdout carries the MCP server's protocol.
+        print(f"Warning: {yaml_path} not found, using default values.", file=sys.stderr)
 
     # Layer 2: Environment variable overrides (DD-01)
     config_dict = _apply_env_overrides(config_dict)
@@ -383,7 +394,7 @@ def load_config(yaml_path: str = "config.yaml") -> Config:
     valid_keys = {f.name for f in dataclasses_fields(Config)}
     unknown_keys = set(config_dict) - valid_keys
     if unknown_keys:
-        print(f"Warning: ignoring unknown config key(s): {sorted(unknown_keys)}")
+        print(f"Warning: ignoring unknown config key(s): {sorted(unknown_keys)}", file=sys.stderr)
         config_dict = {k: v for k, v in config_dict.items() if k in valid_keys}
 
     return Config(**config_dict)

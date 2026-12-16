@@ -71,9 +71,23 @@ Supported file formats: PDF, DOCX, PPTX, XLSX, TXT, MD, EPUB, HTML. Scanned PDF 
 ### Search
 
 Search across all registered (non-excluded) folders' collections:
-- Enter a query and search; adjust `top_k` (default 10)
-- Toggle query rewrite (LLM-expanded cross-lingual EN/VI variants) and reranking (LLM relevance re-scoring) independently
-- Results show filename, source, chunk index, text excerpt, distance, and (if reranked) rerank score
+- Enter a query and search; adjust `top_k` (starts at `search.final_k`)
+- Toggle query rewrite (LLM-expanded cross-lingual EN/VI variants) and reranking (an LLM puts the most relevant chunks first) independently. The rerank box starts at `search.rerank_enabled`
+- Results show filename, source, chunk index, text excerpt and distance. A line above them says whether they were reranked, and if not, why
+
+### Reranking
+
+With `search.rerank_enabled: true`, a search retrieves the `search.retrieval_k` closest chunks and asks the `llm.rerank` model to put the best ones first. Up to 50 chunks are judged. If the model's server is not running or fails, the search still answers, in plain distance order.
+
+The default model, `openai/qwen4-35b-a3b`, runs on a local Basalt server. Any server with an OpenAI-style `/v1/chat/completions` API that needs no API key works: set `openai.base_url` and the model name. The prompt and limits were measured with this model only, so check the result quality before switching.
+
+Basalt and the embedding model share the GPU, and **the embedding model must be loaded first**. On Windows this does both in the right order:
+
+```
+start-basalt.bat "C:\path\to\start-basalt.cmd"
+```
+
+The path is the script that starts your Basalt server; it can also be set once in the `SRAG_BASALT_START` environment variable. The embedding model then stays loaded (about 5 GB of GPU memory, `embedding_keep_alive: -1`). To free that memory, run `ollama stop qwen3-embedding-8b`.
 
 ### Settings
 
@@ -97,7 +111,7 @@ All endpoints are under `http://localhost:9000/api/` (16 endpoints):
 | GET | `/api/folders/{path}/files` | File listing (size, modified time) |
 | PATCH | `/api/folders/{path}/toggle-excluded` | Toggle exclude-from-search |
 | PATCH | `/api/folders/{path}/toggle-single` | Toggle single-folder ("solo") search mode |
-| POST | `/api/search` | Search `{"query": "...", "top_k": 10, "rewrite_query": false, "rerank_results": false}` |
+| POST | `/api/search` | Search `{"query": "...", "top_k": 10, "rewrite": false, "rerank": true}`. Only `query` is required. The answer's `reranked` and `rerank_error` say whether reranking ran |
 | GET | `/api/collections` | List all ChromaDB collections with chunk counts |
 | GET | `/api/config` | Current runtime configuration |
 | PATCH | `/api/config` | Update runtime configuration (in-memory only, not persisted) |
@@ -109,7 +123,7 @@ All endpoints are under `http://localhost:9000/api/` (16 endpoints):
 ```bash
 curl -X POST http://localhost:9000/api/search \
   -H "Content-Type: application/json" \
-  -d '{"query": "software architecture", "top_k": 5, "rewrite_query": true, "rerank_results": true}'
+  -d '{"query": "software architecture", "top_k": 5, "rewrite": true, "rerank": true}'
 ```
 
 ### Example: Register a folder
@@ -156,15 +170,15 @@ claude mcp add srag --scope user -- uv run --directory "<path-to-srag>" python -
 
 | Tool | Parameters | Description |
 |------|------------|--------------|
-| `srag_search` | `query` (str, required), `top_k` (int, default 10), `rewrite_query` (bool, default false), `rerank_results` (bool, default false) | Search the knowledge base; returns ranked chunks |
+| `srag_search` | `query` (str, required), `top_k` (int, default `search.final_k`), `rewrite_query` (bool, default false), `rerank_results` (bool, default `search.rerank_enabled`) | Search the knowledge base; returns chunks, best first. Excluded and single-search folders apply here too |
 | `srag_ingest_file` | `file_path` (str, required) | Queue the file's containing folder for ingestion |
 | `srag_ingest_folder` | `folder_path` (str, required) | Queue a folder for ingestion |
 | `srag_stats` | — | Document/chunk/collection counts |
-| `srag_health` | — | Storage/embedding/LLM connectivity status |
+| `srag_health` | — | Storage, embedding and rerank model status |
 
 ## Configuration
 
-All settings are in `config.yaml`:
+All settings are in `config.yaml`. The web server and the MCP server each read it once, so restart both after a change (for the MCP server: restart Claude Code):
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -174,18 +188,22 @@ All settings are in `config.yaml`:
 | `ollama_url` | `http://localhost:11434` | Ollama server URL |
 | `embedding_model` | `qwen3-embedding-8b` | Embedding model name |
 | `embedding_query_instruction` | `Given a search query, …` | Instruction added to search queries (not documents), as Qwen3-Embedding expects. Set `""` for models that don't use one. Changing it needs no re-index |
+| `embedding_num_ctx` | `4096` | Context window the embedding model is loaded with. Ollama's own default takes about 3 GB more GPU memory and gains nothing for normal chunks |
+| `embedding_keep_alive` | `-1` | How long Ollama keeps the embedding model loaded after use (`-1` = always, or e.g. `"5m"`). Reranking on the same GPU needs `-1` |
 | `server.port` | `9000` | Web server port |
 | `search.top_k` | `10` | Default number of search results |
 | `search.rewrite_enabled` | `true` | Enable LLM query rewriting by default |
-| `search.rerank_enabled` | `true` | Enable LLM reranking by default |
-| `search.retrieval_k` | `20` | Candidates retrieved per query variant before merge/rerank |
-| `search.final_k` | `10` | Results returned after merge/rerank |
+| `search.rerank_enabled` | `true` | Rerank by default. `false` turns reranking off everywhere, also for callers that ask for it |
+| `search.retrieval_k` | `50` | Candidates retrieved per query variant before merge/rerank |
+| `search.final_k` | `10` | Default number of results returned after merge/rerank |
 | `chunking.max_tokens` | `768` | Max tokens per chunk |
 | `chunking.overlap` | `64` | Token overlap between chunks |
 | `llm.rewrite` | `ollama/qwen3-5-9b` | Model for query rewriting (`provider/model`) |
-| `llm.rerank` | `ollama/qwen3-5-9b` | Model for reranking search results |
+| `llm.rerank` | `openai/qwen4-35b-a3b` | Model for reranking search results (see [Reranking](#reranking)) |
+| `llm.rerank_effort` | `low` | `reasoning_effort` sent to an `openai/...` rerank model |
 | `llm.enrichment` | `ollama/qwen3-5-9b` | Model for per-chunk headline + summary (only used if `enrichment.enabled: true`) |
 | `llm.eval` | `ollama/qwen3-5-9b` | Reserved for future evaluation tooling |
+| `openai.base_url` | `http://127.0.0.1:8080/v1` | Server for `openai/...` models: any OpenAI-compatible API without a key |
 | `anthropic.base_url` | `""` (api.anthropic.com) | Set for a self-hosted/proxied Anthropic endpoint |
 | `enrichment.enabled` | `false` | Whether ingestion enriches chunks with LLM-generated metadata |
 | `enrichment.workers` | `1` | Concurrent enrichment workers |
@@ -196,7 +214,7 @@ All settings are in `config.yaml`:
 | `logging.level` | `INFO` | Log level (DEBUG, INFO, WARNING, ERROR) |
 | `logging.file` | `./logs/srag.log` | JSON-lines log file (console output is also always on, human-readable) |
 
-Any `llm.*` stage pointed at `ollama/...` degrades gracefully (logs a warning, skips that stage) if the model isn't pulled — search itself never depends on these, only rewrite/rerank/enrichment do. `anthropic/...` specs require `ANTHROPIC_API_KEY` to be set.
+Any `llm.*` stage pointed at `ollama/...` degrades gracefully (logs a warning, skips that stage) if the model isn't pulled, and one pointed at `openai/...` if its server isn't running — search itself never depends on these, only rewrite/rerank/enrichment do. `anthropic/...` specs require `ANTHROPIC_API_KEY` to be set.
 
 > **Note**: automatic syncs run only in the web server (`run.bat`/`run.sh`), not in the standalone MCP server. A sync compares each file's modification time and size with what was indexed, so a pass over an unchanged folder does no converting or embedding. Edits made while the server is stopped are picked up at the next start.
 
@@ -239,6 +257,7 @@ srag/
 ├── config.yaml                 # all settings
 ├── install.bat / install.sh    # one-time environment setup (uv, deps, Ollama model, MCP)
 ├── run.bat / run.sh              # start the web UI or MCP server
+├── start-basalt.bat              # load the embedding model, then start the rerank server
 ├── core/                         # foundation modules, imported everywhere else
 │   ├── config.py                  # config loader, ${VAR} expansion, validation
 │   ├── models.py                  # SearchResult, ChunkWithMetadata, generate_chunk_id
@@ -260,6 +279,7 @@ srag/
 │   ├── factory.py             # create_client("provider/model") / create_llm_provider
 │   ├── ollama_provider.py     # Ollama chat API provider
 │   ├── anthropic_provider.py  # Anthropic SDK provider
+│   ├── openai_provider.py     # any OpenAI-compatible server (e.g. Basalt)
 │   └── enricher.py            # per-chunk LLM enrichment (headline/summary/keywords/...)
 ├── search/
 │   ├── rewriter.py            # query rewriting with graceful fallback

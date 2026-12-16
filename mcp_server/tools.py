@@ -13,7 +13,6 @@ from typing import Any
 
 from core.config import load_config
 from core.embedding import get_embedder
-from llm.factory import create_client as get_llm_client
 from store.chromadb_store import SearchResult, ChromaStore
 
 # ──────────────────── Data Classes ─────────────────────
@@ -28,9 +27,10 @@ class SearchResultDC:
     score: float
     source_file: str
     chunk_index: int | None = None
+    reranked: bool = False
 
     @classmethod
-    def from_store_result(cls, r: SearchResult) -> "SearchResultDC":
+    def from_store_result(cls, r: SearchResult, reranked: bool = False) -> "SearchResultDC":
         return cls(
             id=r.text if r.text else str(uuid.uuid4()),
             title=r.metadata.get("title", ""),
@@ -38,6 +38,7 @@ class SearchResultDC:
             score=float(r.distance),
             source_file=r.metadata.get("source_file", r.metadata.get("filename", "")),
             chunk_index=r.metadata.get("chunk_index"),
+            reranked=reranked,
         )
 
 
@@ -51,55 +52,20 @@ class SragTools:
     @staticmethod
     def search(
         query: str,
-        top_k: int = 8,
+        top_k: int | None = None,
         min_score: float = 0.15,
         rewrite_query: bool = False,
-        rerank_results: bool = False,
-        category: str | None = None,
+        rerank_results: bool | None = None,
     ) -> list[dict[str, Any]]:
-        """Search the knowledge base for relevant content."""
-        cfg = load_config()
-        store = ChromaStore(persist_directory=cfg.chromadb_path)
-
-        # Step 1 - Rewrite query (FD-57).
-        queries_to_embed = [query]
-        if rewrite_query:
-            try:
-                from search.rewriter import QueryRewriter
-                variants = QueryRewriter().rewrite(query)
-                queries_to_embed.extend(variants)
-            except Exception:
-                pass
-
-        # Step 2 - Embed + retrieve.
-        embedder = get_embedder()
-        raw_results: list[SearchResult] = []
-        for q in queries_to_embed:
-            try:
-                query_embedding = embedder.embed_query(q)
-            except Exception:
-                continue
-            all_results = store.multi_collection_search(
-                query_embedding=query_embedding,
-                top_k=top_k * 2,
-                collection_names=None,  # search every collection that exists
-            )
-            raw_results.extend(r for r in all_results if r.distance <= (1.0 - min_score))
-
-        # Step 3 - Merge (using store's merge_results).
-        merged: list[SearchResult] = ChromaStore.merge_results(raw_results, top_k=top_k * 2)
-
-        # Step 4 - Rerank (FD-58).
-        if rerank_results and merged:
-            try:
-                from search.reranker import Reranker
-                merged = Reranker().rerank(query, merged, top_k=top_k * 2)
-            except Exception:
-                pass
-
-        # Step 5 - Trim & serialize.
-        final = merged[:top_k]
-        return [asdict(SearchResultDC.from_store_result(r)) for r in final]
+        """Search the knowledge base for relevant content, best match first."""
+        from web.dependencies import run_search
+        outcome = run_search(
+            query, top_k=top_k, rewrite=rewrite_query, rerank=rerank_results, min_score=min_score,
+        )
+        return [
+            asdict(SearchResultDC.from_store_result(r, reranked=outcome.reranked))
+            for r in outcome.results
+        ]
 
     # -- Ingest tools ----------------------------------
     #
@@ -273,13 +239,19 @@ class SragTools:
             result["components"]["embedding"] = {"status": "error", "error": str(exc)}
             result["status"] = "degraded"
 
-        # LLM check.
+        # Rerank model check. Costs no generation; without the model, search
+        # still works but returns plain vector order.
         try:
-            client = get_llm_client()
-            model_name = client.model_name if hasattr(client, 'model_name') else "unknown"
-            result["components"]["llm"] = {"status": "ok", "model": model_name}
+            from web.dependencies import get_config, get_reranker
+            reranker = get_reranker()  # the one srag_search uses
+            if reranker is not None:
+                reranker.check()
+            result["components"]["rerank"] = {
+                "status": "ok" if reranker is not None else "off",
+                "model": get_config().llm_rerank,
+            }
         except Exception as exc:
-            result["components"]["llm"] = {"status": "error", "error": str(exc)}
+            result["components"]["rerank"] = {"status": "error", "error": str(exc)}
             result["status"] = "degraded"
 
         return result

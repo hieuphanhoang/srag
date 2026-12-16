@@ -163,6 +163,13 @@ class OllamaProvider:
 
         return results
 
+    def check(self) -> None:
+        """Raise ``RuntimeError`` unless Ollama is up and has this model."""
+        try:
+            self._client.show(self._model)
+        except Exception as exc:
+            raise RuntimeError(f"Ollama model {self._model!r} unavailable: {exc}") from exc
+
     @property
     def model_name(self) -> str:
         return self._model

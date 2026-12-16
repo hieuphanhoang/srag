@@ -39,7 +39,11 @@ def cfg():
 
 @pytest.fixture(scope="module")
 def real_embedder(cfg):
-    embedder = Embedder(url=cfg.ollama_url, model=cfg.embedding_model)
+    # Same model settings as the app: others would make Ollama reload the model.
+    embedder = Embedder(
+        url=cfg.ollama_url, model=cfg.embedding_model,
+        num_ctx=cfg.embedding_num_ctx, keep_alive=cfg.embedding_keep_alive,
+    )
     try:
         embedder.embed("connectivity check")
     except Exception as exc:
@@ -489,35 +493,35 @@ class TestSearchPipelineFullPath:
 
     def test_full_path_all_stages_enabled(self, monkeypatch, cfg, store, registry, real_embedder, populated_store_and_registry):
         self._patch_deps(monkeypatch, cfg, store, registry, real_embedder)
-        results, rewritten = run_search("what powers a cell?", top_k=5, rewrite=True, rerank=True)
+        results = run_search("what powers a cell?", top_k=5, rewrite=True, rerank=True).results
         assert len(results) >= 1
         assert any("mitochondria" in r.text.lower() for r in results)
 
     def test_stages_individually_disableable(self, monkeypatch, cfg, store, registry, real_embedder, populated_store_and_registry):
         self._patch_deps(monkeypatch, cfg, store, registry, real_embedder)
 
-        no_rewrite, rw1 = run_search("capital of France", top_k=5, rewrite=False, rerank=True)
-        assert rw1 is None
-        assert len(no_rewrite) >= 1
+        no_rewrite = run_search("capital of France", top_k=5, rewrite=False, rerank=True)
+        assert no_rewrite.rewritten_query is None
+        assert len(no_rewrite.results) >= 1
 
-        no_rerank, _ = run_search("capital of France", top_k=5, rewrite=True, rerank=False)
-        assert len(no_rerank) >= 1
+        no_rerank = run_search("capital of France", top_k=5, rewrite=True, rerank=False)
+        assert len(no_rerank.results) >= 1
 
-        neither, rw3 = run_search("capital of France", top_k=5, rewrite=False, rerank=False)
-        assert rw3 is None
-        assert len(neither) >= 1
-        assert any("paris" in r.text.lower() for r in neither)
+        neither = run_search("capital of France", top_k=5, rewrite=False, rerank=False)
+        assert neither.rewritten_query is None
+        assert len(neither.results) >= 1
+        assert any("paris" in r.text.lower() for r in neither.results)
 
     def test_empty_query_returns_no_results(self, monkeypatch, cfg, store, registry, real_embedder, populated_store_and_registry):
         self._patch_deps(monkeypatch, cfg, store, registry, real_embedder)
-        results, _ = run_search("", top_k=5)
+        results = run_search("", top_k=5).results
         # embed("") still runs but should not error; assert it doesn't crash
         # and top_k is honored regardless of hit count.
         assert isinstance(results, list)
 
     def test_top_k_is_honored(self, monkeypatch, cfg, store, registry, real_embedder, populated_store_and_registry):
         self._patch_deps(monkeypatch, cfg, store, registry, real_embedder)
-        results, _ = run_search("cell energy Paris France", top_k=1, rewrite=False, rerank=False)
+        results = run_search("cell energy Paris France", top_k=1, rewrite=False, rerank=False).results
         assert len(results) <= 1
 
 
