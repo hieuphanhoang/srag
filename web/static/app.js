@@ -357,7 +357,15 @@ function renderResults(data) {
     ? `<div class="folder-stat" style="margin-bottom:10px;">Also searched as: <span class="mono">${escapeHtml(data.rewritten_query)}</span></div>`
     : "";
 
-  container.innerHTML = rewriteNote + data.results.map((r, i) => {
+  const rerankNote = data.reranked
+    ? "Reranked: ordered by relevance, not by distance."
+    : data.rerank_error
+      ? `Ordered by distance only. ${escapeHtml(data.rerank_error)}`
+      : "";
+
+  container.innerHTML = rewriteNote
+    + (rerankNote ? `<div class="folder-stat" style="margin-bottom:10px;">${rerankNote}</div>` : "")
+    + data.results.map((r, i) => {
     const pct = Math.round(r.score * 100);
     return `
     <div class="result-item">
@@ -375,7 +383,7 @@ function renderResults(data) {
             <div class="ruler-fill" style="width:${pct}%"></div>
             <div class="ruler-notch" style="left:${pct}%"></div>
           </div>
-          <span class="ruler-reading">${pct}% · d=${r.distance.toFixed(3)}${r.rerank_score != null ? ` · rr=${r.rerank_score.toFixed(2)}` : ""}</span>
+          <span class="ruler-reading">${pct}% · d=${r.distance.toFixed(3)}</span>
         </div>
       </div>
     </div>`;
@@ -420,14 +428,26 @@ async function patchConfig(updates) {
   } catch (err) {
     toast(err.message, true);
   }
+  // Show what is really in effect, also after a rejected value.
+  await Promise.all([refreshSettings(), initSearchForm()]);
 }
 
 $("#cfgRewrite").addEventListener("change", (e) => patchConfig({ search_rewrite_enabled: e.target.checked }));
 $("#cfgRerank").addEventListener("change", (e) => patchConfig({ search_rerank_enabled: e.target.checked }));
 $("#cfgFinalK").addEventListener("change", (e) => {
-  const v = parseInt(e.target.value, 10);
-  if (v > 0) patchConfig({ search_final_k: v });
+  patchConfig({ search_final_k: parseInt(e.target.value, 10) });
 });
+
+// The search form starts from the configured defaults.
+async function initSearchForm() {
+  try {
+    const cfg = await api("/api/config");
+    $("#rerankCheck").checked = cfg.search_rerank_enabled;
+    $("#topKInput").value = cfg.search_final_k;
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
 
 // ─── Init ───────────────────────────────────────────────────
 
@@ -435,5 +455,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const initial = location.hash.replace("#", "");
   showPage(PAGES.includes(initial) ? initial : "dashboard");
   refreshTopbarStats();
+  initSearchForm();
   setInterval(refreshTopbarStats, 8000);
 });

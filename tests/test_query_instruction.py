@@ -40,3 +40,24 @@ def test_configured_instruction_reaches_the_embedder():
     instruction = load_config().embedding_query_instruction
     assert instruction
     assert get_embedder()._query_instruction == instruction
+
+
+def test_every_call_sends_the_same_model_settings():
+    """A different num_ctx would make Ollama reload the model."""
+    calls = []
+
+    class Client:
+        def embed(self, **kwargs):
+            calls.append({k: v for k, v in kwargs.items() if k not in ("model", "input")})
+            return {"embeddings": [[1.0, 0.0]]}
+
+    embedder = Embedder(num_ctx=4096, keep_alive=-1)
+    embedder._client = Client()
+    embedder.embed("a")
+    embedder.embed_batch(["a"])
+    assert calls == [{"options": {"num_batch": 512, "num_ctx": 4096}, "keep_alive": -1}] * 2
+
+
+def test_configured_model_settings_reach_the_embedder():
+    cfg, embedder = load_config(), get_embedder()
+    assert (embedder._num_ctx, embedder._keep_alive) == (cfg.embedding_num_ctx, cfg.embedding_keep_alive) == (4096, -1)

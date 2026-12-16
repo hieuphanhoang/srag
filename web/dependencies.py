@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -36,7 +37,8 @@ _store: ChromaStore | None = None
 _registry: FolderRegistry | None = None
 _converter: ConverterManager | None = None
 _reranker_cache: dict[str, Any] = {}
-_lock = threading.Lock()
+# Reentrant: get_store() and get_registry() call get_config() while holding it.
+_lock = threading.RLock()
 
 
 def get_config() -> Config:
@@ -97,18 +99,18 @@ def get_converter() -> ConverterManager:
 
 
 def get_reranker():
-    """Return a Reranker instance, or ``None`` if reranking is disabled/unavailable."""
+    """Return the Reranker, or ``None`` if reranking is turned off.
+
+    Raises if the configured model spec is unusable.
+    """
     cfg = get_config()
     if not cfg.search_rerank_enabled:
         return None
-    if "reranker" not in _reranker_cache:
-        try:
+    with _lock:
+        if "reranker" not in _reranker_cache:
             from search.reranker import Reranker
-            _reranker_cache["reranker"] = Reranker(cfg.llm_rerank)
-        except Exception as exc:
-            logger.warning("Reranker unavailable, disabling rerank: %s", exc)
-            _reranker_cache["reranker"] = None
-    return _reranker_cache["reranker"]
+            _reranker_cache["reranker"] = Reranker(cfg.llm_rerank, cfg.llm_rerank_effort)
+        return _reranker_cache["reranker"]
 
 
 def get_rewriter():
@@ -178,12 +180,12 @@ def searchable_collection_names(registry: FolderRegistry) -> list[str] | None:
             continue
         meta = cfg.metadata or {}
         name = collection_for_folder(cfg.path)
+        if meta.get("excluded"):  # wins over single_search
+            any_excluded = True
+            continue
+        included.append(name)
         if meta.get("single_search"):
             solo.append(name)
-        if meta.get("excluded"):
-            any_excluded = True
-        else:
-            included.append(name)
 
     if solo:
         return solo
@@ -192,24 +194,41 @@ def searchable_collection_names(registry: FolderRegistry) -> list[str] | None:
     return None  # nothing toggled — search everything, including untracked collections
 
 
+@dataclass
+class SearchOutcome:
+    """What :func:`run_search` found and which optional stages really ran."""
+
+    results: list[SearchResult]
+    rewritten_query: str | None = None
+    reranked: bool = False
+    # Why a requested rerank did not happen; None if it ran or wasn't asked for.
+    rerank_error: str | None = None
+
+
 def run_search(
     query: str,
-    top_k: int = 10,
+    top_k: int | None = None,
     rewrite: bool = False,
-    rerank: bool = False,
-) -> tuple[list[SearchResult], str | None]:
+    rerank: bool | None = None,
+    min_score: float | None = None,
+) -> SearchOutcome:
     """Run the retrieval pipeline: optional rewrite -> multi-collection
     vector search -> merge -> optional rerank -> top_k.
 
-    This mirrors ``mcp_server.tools.SragTools.search`` (the one proven
-    end-to-end path in the codebase) rather than ``search.pipeline.SearchPipeline``,
-    whose reranker/chroma-client wiring doesn't match the classes that
-    actually exist (see investigation notes). Returns ``(results, rewritten_query)``.
+    The one search behind both the web API and the MCP server. ``top_k`` and
+    ``rerank`` default to ``search.final_k`` and ``search.rerank_enabled``;
+    the latter also turns reranking off for callers that ask for it. Results
+    with a similarity below *min_score*, if given, are dropped. If reranking fails, the
+    results stay in vector order.
     """
+    cfg = get_config()
     store = get_store()
-    registry = get_registry()
     embedder = get_embedder()
-    collection_names = searchable_collection_names(registry)
+    collection_names = searchable_collection_names(get_registry())
+    if top_k is None:
+        top_k = cfg.search_final_k
+    if rerank is None:
+        rerank = cfg.search_rerank_enabled
 
     queries_to_embed = [query]
     rewritten_query: str | None = None
@@ -218,13 +237,16 @@ def run_search(
         if rewriter is not None:
             try:
                 variants = rewriter.rewrite(query)
-                extra = [v for v in variants if v != query]
+                extra = [v for v in dict.fromkeys(variants) if v != query]
                 if extra:
                     rewritten_query = extra[0]
                     queries_to_embed.extend(extra)
             except Exception as exc:
                 logger.warning("Query rewrite failed, using original query: %s", exc)
 
+    # More than top_k: duplicates are merged away below, and reranking can only
+    # lift a chunk that was retrieved.
+    retrieval_k = max(cfg.search_retrieval_k, top_k * 2)
     raw_results: list[SearchResult] = []
     for q in queries_to_embed:
         try:
@@ -235,22 +257,30 @@ def run_search(
         raw_results.extend(
             store.multi_collection_search(
                 query_embedding=query_embedding,
-                top_k=top_k * 2,
+                top_k=retrieval_k,
                 collection_names=collection_names,
             )
         )
 
-    merged = ChromaStore.merge_results(raw_results, top_k=top_k * 2)
+    merged = ChromaStore.merge_results(raw_results)
+    if min_score is not None:
+        merged = [r for r in merged if 1.0 - r.distance >= min_score]
+    outcome = SearchOutcome(results=merged, rewritten_query=rewritten_query)
 
-    if rerank and merged:
-        reranker = get_reranker()
-        if reranker is not None:
-            try:
-                merged = reranker.rerank(query, merged, top_k=top_k * 2)
-            except Exception as exc:
-                logger.warning("Reranking failed, using original order: %s", exc)
+    if rerank and len({r.text for r in outcome.results}) > 1:
+        try:
+            reranker = get_reranker()
+            if reranker is None:
+                outcome.rerank_error = "Reranking is turned off in the settings"
+            else:
+                outcome.results = reranker.rerank(query, outcome.results)
+                outcome.reranked = True
+        except Exception as exc:
+            logger.warning("Reranking failed, keeping vector order: %s", exc)
+            outcome.rerank_error = f"Reranking failed: {exc}"
 
-    return merged[:top_k], rewritten_query
+    outcome.results = outcome.results[:top_k]
+    return outcome
 
 
 # ─── Lifespan ──────────────────────────────────────────────────────────
@@ -305,6 +335,7 @@ __all__ = [
     "get_or_register_folder",
     "collection_for_folder",
     "searchable_collection_names",
+    "SearchOutcome",
     "run_search",
     "lifespan",
 ]

@@ -6,6 +6,7 @@ dependencies = [
     "anthropic>=0.116.0",
     "chromadb>=1.5.9",
     "fastapi>=0.139.0",
+    "httpx>=0.28.1",
     # PINNED — see FD.md §6 Constants. Newer markitdown regresses PDF text
     # extraction on watermarked PDFs (emits reversed text). All four extras
     # are required or .docx/.pptx/.xlsx silently fail to convert.
@@ -24,7 +25,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["httpx>=0.28.1", "pytest>=9.1.1", "reportlab>=5.0.0"]
+dev = ["pytest>=9.1.1", "reportlab>=5.0.0"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -113,9 +113,9 @@ def test_merge_results_function_exists() -> None:
     assert callable(merge_results)
 
 
-def test_rerank_function_exists() -> None:
-    from search.reranker import rerank
-    assert callable(rerank)
+def test_reranker_exists() -> None:
+    from search.reranker import Reranker
+    assert callable(Reranker)
 
 
 def test_chroma_store_class_exists() -> None:

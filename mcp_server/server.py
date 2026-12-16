@@ -18,20 +18,24 @@ logger = logging.getLogger(__name__)
 server = MCPServer(name="srag")
 
 
-@server.tool(name="srag_search", description="Search the SRAG knowledge base for relevant document chunks.")
+@server.tool(name="srag_search", description=(
+    "Search the SRAG knowledge base for relevant document chunks. Results are ordered best first; "
+    "score is the vector distance (lower = closer) and need not follow that order when reranked is true."
+))
 def srag_search(
     query: str,
-    top_k: int = 10,
+    top_k: int | None = None,
     rewrite_query: bool = False,
-    rerank_results: bool = False,
+    rerank_results: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Search indexed documents and return ranked chunks.
 
     Args:
         query: Search query text.
-        top_k: Number of results to return.
+        top_k: Number of results to return (default: search.final_k in config.yaml).
         rewrite_query: Expand the query with LLM-generated variants first.
-        rerank_results: Reorder merged results with an LLM relevance judge.
+        rerank_results: Reorder results with an LLM relevance judge; more precise,
+            takes a few seconds (default: search.rerank_enabled in config.yaml).
     """
     return SragTools.search(
         query=query,
@@ -67,9 +71,9 @@ def srag_stats() -> dict[str, Any]:
     return SragTools.get_knowledge_stats()
 
 
-@server.tool(name="srag_health", description="Check SRAG storage/embedding/LLM connectivity.")
+@server.tool(name="srag_health", description="Check SRAG storage, embedding and rerank model connectivity.")
 def srag_health() -> dict[str, Any]:
-    """Return the health status of the storage, embedding, and LLM subsystems."""
+    """Return the health status of the storage, embedding, and rerank subsystems."""
     return SragTools.health_check()
 
 

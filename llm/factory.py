@@ -1,13 +1,13 @@
 """SRAG LLM Factory — Phase 2 implementation (DD-07).
 
 Factory for creating LLM provider instances from configuration.
-Supports Ollama and Anthropic providers via config.yaml settings.
+Supports Ollama, Anthropic and OpenAI-compatible servers via config.yaml settings.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .base import LLMProvider
@@ -20,13 +20,15 @@ def create_llm_provider(
     model: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
+    **options: Any,
 ) -> LLMProvider:
     """Create an LLM provider instance.
 
     Parameters
     ----------
     provider_name : str
-        Provider identifier (``"ollama"`` or ``"anthropic"``, case-insensitive).
+        Provider identifier (``"ollama"``, ``"anthropic"`` or ``"openai"`` for any
+        OpenAI-compatible server, case-insensitive).
     model : str | None
         Model name to use. If ``None``, falls back to config.yaml defaults.
     base_url : str | None
@@ -35,6 +37,9 @@ def create_llm_provider(
     api_key : str | None
         API key for authentication. Required for Anthropic. Not used by local
         Ollama instances but may be needed for remote Ollama deployments.
+    **options
+        Extra settings for the ``openai`` provider (``reasoning_effort``,
+        ``timeout``); the others ignore them.
 
     Returns
     -------
@@ -65,14 +70,20 @@ def create_llm_provider(
         return AnthropicProvider(
             model=model,
             api_key=api_key,
+            base_url=base_url,
         )
 
+    if name == "openai":
+        from .openai_provider import OpenAICompatProvider
+
+        return OpenAICompatProvider(model=model, base_url=base_url, api_key=api_key, **options)
+
     raise ValueError(
-        f"Unknown LLM provider '{provider_name}'. Supported: 'ollama', 'anthropic'"
+        f"Unknown LLM provider '{provider_name}'. Supported: 'ollama', 'anthropic', 'openai'"
     )
 
 
-def create_client(spec: str | None = None) -> LLMProvider:
+def create_client(spec: str | None = None, reasoning_effort: str | None = None) -> LLMProvider:
     """Create an LLM provider from a "provider/model" spec string.
 
     This is a convenience wrapper around :func:`create_llm_provider` for use by
@@ -84,6 +95,8 @@ def create_client(spec: str | None = None) -> LLMProvider:
         LLM specification in ``"provider/model"`` format, e.g.
         ``"ollama/qwen3:4b"`` or ``"anthropic/claude-sonnet-5"``.
         If ``None``, falls back to config.yaml defaults.
+    reasoning_effort : str | None
+        How long an ``openai/...`` model may think first; ignored by the others.
 
     Returns
     -------
@@ -112,6 +125,7 @@ def create_client(spec: str | None = None) -> LLMProvider:
     # specific provider being constructed.
     base_url = None
     api_key = None
+    options: dict[str, Any] = {}
     try:
         from core.config import load_config
         cfg = load_config()
@@ -120,6 +134,10 @@ def create_client(spec: str | None = None) -> LLMProvider:
             base_url = cfg.ollama_url
         elif name in ("anthropic", "ant"):
             api_key = cfg.anthropic_api_key or None
+            base_url = cfg.anthropic_base_url or None
+        elif name == "openai":
+            base_url = cfg.openai_base_url
+            options = {"reasoning_effort": reasoning_effort, "timeout": cfg.llm_timeout}
     except Exception:
         pass
 
@@ -128,6 +146,7 @@ def create_client(spec: str | None = None) -> LLMProvider:
         model=model,
         base_url=base_url,
         api_key=api_key,
+        **options,
     )
 
 

@@ -44,6 +44,10 @@ class Embedder:
     query_instruction : str
         Task instruction added to search queries by :meth:`embed_query`.
         Empty (default) embeds queries as-is.
+    num_ctx : int | None
+        Context window to load the model with; ``None`` uses Ollama's default.
+    keep_alive : float | str | None
+        How long Ollama keeps the model loaded; ``None`` uses Ollama's default.
     """
 
     def __init__(
@@ -52,11 +56,15 @@ class Embedder:
         model: str = "qwen3-embedding",
         dimension: int | None = None,
         query_instruction: str = "",
+        num_ctx: int | None = None,
+        keep_alive: float | str | None = None,
     ) -> None:
         self._url = url
         self._model = model
         self._dimension = dimension
         self._query_instruction = query_instruction
+        self._num_ctx = num_ctx
+        self._keep_alive = keep_alive
         self._client: Any | None = None
 
     def _get_client(self) -> Any:
@@ -75,6 +83,19 @@ class Embedder:
             self._client = ollama.Client(host=self._url)
         return self._client
 
+    def _request(self, data: str | list[str]) -> list:
+        """Call Ollama's embed API.
+
+        Every call must ask for the same ``num_ctx``: Ollama reloads the model
+        when it changes.
+        """
+        options: dict[str, Any] = {"num_batch": 512}
+        if self._num_ctx:
+            options["num_ctx"] = self._num_ctx
+        extra = {} if self._keep_alive is None else {"keep_alive": self._keep_alive}
+        resp = self._get_client().embed(model=self._model, input=data, options=options, **extra)
+        return resp["embeddings"]
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -87,9 +108,7 @@ class Embedder:
         list[float]
             Normalised embedding vector (L2-normalised if the model supports it).
         """
-        client = self._get_client()
-        resp = client.embed(model=self._model, input=text, options={"num_batch": 512})
-        emb = resp["embeddings"]
+        emb = self._request(text)
         # ollama returns a list-of-lists even for single input.
         vec = emb[0] if isinstance(emb[0], list) else [float(emb[0])]  # type: ignore[arg-type]
 
@@ -123,9 +142,7 @@ class Embedder:
         if not texts:
             return []
 
-        client = self._get_client()
-        resp = client.embed(model=self._model, input=texts, options={"num_batch": 512})
-        embeddings = resp["embeddings"]
+        embeddings = self._request(texts)
 
         results: list[list[float]] = []
         for emb in embeddings:
@@ -165,7 +182,13 @@ def get_embedder(url: str | None = None, model: str | None = None) -> "Embedder"
     cfg = load_config()
     _url = url or os.environ.get("OLLAMA_URL") or cfg.ollama_url
     _model = model or cfg.embedding_model
-    return Embedder(url=_url, model=_model, query_instruction=cfg.embedding_query_instruction)
+    return Embedder(
+        url=_url,
+        model=_model,
+        query_instruction=cfg.embedding_query_instruction,
+        num_ctx=cfg.embedding_num_ctx,
+        keep_alive=cfg.embedding_keep_alive,
+    )
 
 
 __all__ = [

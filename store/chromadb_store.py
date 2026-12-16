@@ -395,13 +395,15 @@ class ChromaStore:
         top_k : int | None
             Maximum number of results to return.  If ``None``, returns all.
         deduplicate : bool
-            If ``True``, remove duplicate documents by ID (first occurrence wins).
+            If ``True``, remove duplicate documents (the closest one wins).
 
         Returns
         -------
         list[SearchResult]
             Merged results sorted by ascending distance.
         """
+        results = sorted(results, key=lambda r: r.distance)
+
         if deduplicate:
             seen_ids: set[str] = set()
             unique: list[SearchResult] = []
@@ -412,8 +414,6 @@ class ChromaStore:
                     seen_ids.add(key)
                     unique.append(r)
             results = unique
-
-        results = sorted(results, key=lambda r: r.distance)
 
         if top_k is not None:
             return results[:top_k]

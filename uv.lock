@@ -2918,6 +2918,7 @@ dependencies = [
     { name = "anthropic" },
     { name = "chromadb" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "markitdown", extra = ["docx", "pdf", "pptx", "xlsx"] },
     { name = "mcp", extra = ["cli"] },
     { name = "ollama" },
@@ -2931,7 +2932,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
     { name = "reportlab" },
 ]
@@ -2941,6 +2941,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=0.116.0" },
     { name = "chromadb", specifier = ">=1.5.9" },
     { name = "fastapi", specifier = ">=0.139.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "markitdown", extras = ["docx", "pdf", "pptx", "xlsx"], specifier = "==0.1.5" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.28.1" },
     { name = "ollama", specifier = ">=0.6.2" },
@@ -2954,7 +2955,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx", specifier = ">=0.28.1" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "reportlab", specifier = ">=5.0.0" },
 ]

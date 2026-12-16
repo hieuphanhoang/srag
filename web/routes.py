@@ -49,13 +49,20 @@ class FolderRegisterRequest(BaseModel):
 
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1)
-    top_k: int = Field(default=10, ge=1, le=100)
+    top_k: int | None = Field(default=None, ge=1, le=100)  # None: search.final_k
     rewrite: bool = False
-    rerank: bool = False
+    rerank: bool | None = None  # None: search.rerank_enabled
 
 
 class ConfigPatchRequest(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    """Values are checked here; the defaults are never applied."""
+
+    model_config = ConfigDict(extra="allow", strict=True)  # unknown keys get a 400 below
+
+    search_rewrite_enabled: bool = True
+    search_rerank_enabled: bool = True
+    search_retrieval_k: int = Field(default=50, ge=1, le=1000)
+    search_final_k: int = Field(default=10, ge=1, le=100)
 
 
 # ─── Helpers ───────────────────────────────────────────────────────────
@@ -256,9 +263,11 @@ async def api_toggle_single(folder_path: str):
 # ─── Search ─────────────────────────────────────────────────────────────
 
 @router.post("/search")
-async def api_search(req: SearchRequest):
+def api_search(req: SearchRequest):
+    # Not async: a rerank takes seconds, so this must run in a worker thread
+    # instead of blocking every other request.
     try:
-        results, rewritten_query = run_search(
+        outcome = run_search(
             query=req.query, top_k=req.top_k, rewrite=req.rewrite, rerank=req.rerank,
         )
     except Exception as exc:
@@ -273,7 +282,7 @@ async def api_search(req: SearchRequest):
             label_by_collection[collection_name_for_path(fcfg.path)] = Path(fcfg.path).name
 
     serialized = []
-    for r in results:
+    for r in outcome.results:
         meta = r.metadata or {}
         serialized.append({
             "text": r.text,
@@ -283,14 +292,14 @@ async def api_search(req: SearchRequest):
             "total_chunks": meta.get("total_chunks"),
             "distance": r.distance,
             "score": max(0.0, 1.0 - r.distance),
-            "rerank_score": getattr(r, "rerank_score", None),
             "collection": label_by_collection.get(r.collection, r.collection),
         })
 
     return {
         "query": req.query,
-        "rewritten_query": rewritten_query,
-        "reranked": req.rerank,
+        "rewritten_query": outcome.rewritten_query,
+        "reranked": outcome.reranked,
+        "rerank_error": outcome.rerank_error,
         "results": serialized,
     }
 
