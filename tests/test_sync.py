@@ -5,6 +5,7 @@ tmp_path."""
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -179,3 +180,163 @@ def test_scheduler_queues_each_folder_once(tmp_path, monkeypatch):
 
     assert len(first) == 2 and again == first
     assert [t["kind"] for t in queue.list_all()] == ["sync", "sync"]
+
+
+def test_unreadable_files_are_not_treated_as_deleted(env, monkeypatch):
+    folder, store, _, ingest = env
+    ingest()
+    # The scan silently misses b.txt although it is still on disk.
+    monkeypatch.setattr("ingest.pipeline._scan_folder", lambda *a: [str((folder / "a.txt").resolve())])
+
+    result, _ = ingest()
+    assert (result.files_removed, result.chunks_removed) == (0, 0)
+    assert set(_documents(store)) == {"a.txt", "b.txt"}
+
+
+def test_newly_excluded_file_loses_its_chunks(env):
+    _, store, _, ingest = env
+    ingest()
+    result, _ = ingest(excluded_patterns=["b.*"])
+    assert result.files_removed == 1
+    assert set(_documents(store)) == {"a.txt"}
+
+
+def test_partly_converted_file_keeps_previous_version(env, monkeypatch):
+    folder, store, converter, ingest = env
+    ingest()
+    _write(folder / "a.txt", "Alpha, edited.", mtime=1_700_002_000)
+    partial = ConversionResult(success=True, text="Alpha", format=DocFormat.TXT, metadata={"degraded": "OCR failed"})
+    monkeypatch.setattr(converter, "convert", lambda *a, **k: partial)
+
+    result, _ = ingest()
+    assert result.files_failed == 1 and result.chunks_removed == 0
+    assert _documents(store)["a.txt"] == ["Alpha notes about mangoes."]
+
+
+def test_failed_ocr_is_not_an_empty_document(tmp_path, monkeypatch):
+    import ingest.converter as converter
+
+    monkeypatch.setattr(converter, "_run_pdf_ocr_worker", lambda path: (False, "timed out"))
+    monkeypatch.setattr(converter, "_convert_via_markitdown_cli", lambda path: (True, " \n"))
+    result = converter.PDFConverter().convert(tmp_path / "scan.pdf")
+    assert not result.success and "timed out" in result.error
+
+
+@pytest.mark.parametrize("interval", [None, 0, ""])
+def test_blank_interval_means_startup_only(tmp_path, interval):
+    assert SyncScheduler(str(tmp_path / "f.db"), interval)._interval_sec == 0
+
+
+def _queue_env(tmp_path, monkeypatch):
+    """An IngestQueue on its own registry and store, with one registered folder."""
+    import web.dependencies as deps
+    from types import SimpleNamespace
+
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    _write(folder / "a.txt", "Alpha notes about mangoes.")
+    db = str(tmp_path / "folders.db")
+    registry = FolderRegistry(db)
+    folder_id = registry.add_folder(FolderConfig(path=str(folder)))
+    store, embedder, converter = ChromaStore(persist_directory=str(tmp_path / "c")), FakeEmbedder(), ConverterManager()
+    cfg = SimpleNamespace(folders_db_path=db, pipeline_embed_batch_size=50)
+    for name, value in {"get_config": cfg, "get_store": store, "get_embedder": embedder, "get_converter": converter}.items():
+        monkeypatch.setattr(deps, name, lambda value=value: value)
+    return ingest_queue.IngestQueue(), registry, folder_id, str(folder), store, embedder
+
+
+def test_task_for_a_removed_folder_does_not_recreate_its_collection(tmp_path, monkeypatch):
+    queue, registry, folder_id, path, store, embedder = _queue_env(tmp_path, monkeypatch)
+    task_id = queue.push_sync(folder_id, path)
+    registry.remove_folder(folder_id)
+
+    queue._run_task(task_id)
+    assert queue.get_status(task_id)["error"] == "Folder was removed"
+    assert store.list_collections() == [] and embedder.texts == []
+
+
+def test_folder_removed_during_ingest_is_cleaned_up(tmp_path, monkeypatch):
+    queue, registry, folder_id, path, store, _ = _queue_env(tmp_path, monkeypatch)
+    real_upsert = store.upsert
+
+    def upsert_then_remove(*args):
+        registry.remove_folder(folder_id)
+        real_upsert(*args)
+
+    monkeypatch.setattr(store, "upsert", upsert_then_remove)
+    queue._run_task(queue.push_sync(folder_id, path))
+    assert store.list_collections() == []
+
+
+def test_finished_task_history_is_capped(tmp_path, monkeypatch):
+    queue, _, folder_id, path, _, _ = _queue_env(tmp_path, monkeypatch)
+    for _ in range(9):
+        queue._run_task(queue.push_sync(folder_id, path))
+    queue._drop_old_tasks(folder_id)
+    assert len(queue.list_all()) == 5
+
+
+def test_old_task_leaves_a_re_registered_folder_alone(tmp_path, monkeypatch):
+    queue, registry, old_id, path, store, _ = _queue_env(tmp_path, monkeypatch)
+    old_task = queue.push_sync(old_id, path)
+    registry.remove_folder(old_id)
+    new_id = registry.add_folder(FolderConfig(path=path))
+    queue._run_task(queue.push_sync(new_id, path))
+
+    queue._run_task(old_task)
+    assert [c["count"] for c in store.list_collections()] == [1]
+
+
+def test_re_registering_during_ingest_drops_the_old_chunks(tmp_path, monkeypatch):
+    queue, registry, old_id, path, store, _ = _queue_env(tmp_path, monkeypatch)
+    real_upsert = store.upsert
+
+    def upsert_then_replace(*args):
+        registry.remove_folder(old_id)
+        registry.add_folder(FolderConfig(path=path))
+        real_upsert(*args)
+
+    monkeypatch.setattr(store, "upsert", upsert_then_replace)
+    queue._run_task(queue.push_sync(old_id, path))
+    assert store.list_collections() == []
+
+
+def test_crashed_task_is_not_left_in_the_queue(tmp_path, monkeypatch):
+    queue, _, folder_id, path, _, _ = _queue_env(tmp_path, monkeypatch)
+    runs = []
+
+    def requeue_then_crash(task_id):
+        runs.append(task_id)
+        with queue._lock:
+            queue._queue.append(task_id)
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(queue, "_run_task", requeue_then_crash)
+    task_id = queue.push(folder_id, path)
+    queue.start()
+    time.sleep(0.5)
+    queue.stop()
+    assert runs == [task_id] and queue._queue == []
+
+
+def test_worker_survives_a_crashing_task(tmp_path, monkeypatch):
+    queue, _, folder_id, path, _, _ = _queue_env(tmp_path, monkeypatch)
+    real_run, calls = queue._run_task, []
+
+    def crash_once(task_id):
+        calls.append(task_id)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        real_run(task_id)
+
+    monkeypatch.setattr(queue, "_run_task", crash_once)
+    first, second = queue.push(folder_id, path), queue.push(folder_id, path)
+    queue.start()
+    try:
+        deadline = time.time() + 20
+        while queue.get_status(second)["status"] != "completed" and time.time() < deadline:
+            time.sleep(0.05)
+    finally:
+        queue.stop()
+    assert queue.get_status(first)["status"] == "failed"
+    assert queue.get_status(second)["status"] == "completed"

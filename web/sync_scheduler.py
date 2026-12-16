@@ -23,9 +23,9 @@ logger = logging.getLogger(__name__)
 class SyncScheduler:
     """Background thread that queues a sync for every registered folder."""
 
-    def __init__(self, folders_db_path: str, interval_minutes: float) -> None:
+    def __init__(self, folders_db_path: str, interval_minutes: float | None) -> None:
         self._folders_db_path = folders_db_path
-        self._interval_sec = max(0.0, float(interval_minutes)) * 60
+        self._interval_sec = max(0.0, float(interval_minutes or 0)) * 60
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 

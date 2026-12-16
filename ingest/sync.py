@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ingest.folder_registry import FileEntry, FolderConfig, FolderRegistry, ScanMode, collection_name_for_path
-from ingest.pipeline import IngestCancelled, IngestResult, run as run_pipeline
+from ingest.pipeline import _is_removed, IngestCancelled, IngestResult, run as run_pipeline
 from ingest.converter import DocumentConverter
 from core.embedding import Embedder
 from store.chromadb_store import ChromaStore
@@ -162,6 +162,7 @@ def full_sync(
         store=store,
         collection_name=collection_name,
         excluded_patterns=excluded_patterns,
+        force=True,
     )
 
     if result.cancelled:
@@ -393,8 +394,12 @@ def _update_registry_after_ingest(
         if db_path in current_paths:
             continue
 
+        root = Path(folder.path).resolve()
+        abs_path = str(root / db_path)
+        if not _is_removed(abs_path, str(root), folder.excluded_patterns):
+            continue  # the scan couldn't read it, but it isn't gone
+
         if store is not None and collection_name is not None:
-            abs_path = str(Path(folder.path).resolve() / db_path)
             try:
                 col = store.get_or_create_collection(collection_name)
                 matches = col.get(where={"source": abs_path})

@@ -249,6 +249,15 @@ class PDFConverter(DocumentConverter):
         success, text_or_error = _convert_via_markitdown_cli(file_path)
         if not success:
             return ConversionResult(success=False, error=text_or_error, format=DocFormat.PDF)
+        if not ok:
+            # Scanned pages may be missing from the text: never report that as
+            # an empty document, and let the caller keep a better old version.
+            if not text_or_error.strip():
+                return ConversionResult(success=False, error=f"OCR failed: {ocr_result}", format=DocFormat.PDF)
+            return ConversionResult(
+                success=True, text=text_or_error, format=DocFormat.PDF,
+                metadata={"degraded": f"OCR failed: {ocr_result}"},
+            )
         return ConversionResult(success=True, text=text_or_error, format=DocFormat.PDF)
 
 

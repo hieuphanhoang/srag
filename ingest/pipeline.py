@@ -23,7 +23,7 @@ from typing import Any, Callable, Optional
 
 from ingest.chunker import TextChunker, Chunk
 from ingest.converter import DocumentConverter
-from ingest.scanner import FileScanner
+from ingest.scanner import SUPPORTED_EXTENSIONS, FileScanner
 from llm.enricher import EnrichmentClient as Enricher
 from core.embedding import Embedder
 from core.models import generate_chunk_id
@@ -118,6 +118,28 @@ def _file_signature(file_path: str) -> tuple[int, int]:
     """Return ``(mtime_ns, size)`` — what decides whether a file changed."""
     stat = os.stat(file_path)
     return stat.st_mtime_ns, stat.st_size
+
+
+def _is_removed(source: str, folder_path: str, excluded_patterns: Optional[list[str]]) -> bool:
+    """True if an indexed *source* missing from the scan should lose its chunks.
+
+    A scan silently skips what it can't read, so a missing entry alone proves
+    nothing: the file must really be gone, or be one we no longer ingest.
+    """
+    try:
+        os.stat(source)
+    except (FileNotFoundError, NotADirectoryError):
+        return Path(folder_path).is_dir()  # False if the whole drive vanished mid-scan
+    except OSError:
+        return False
+    path = Path(source)
+    if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return True
+    try:
+        rel = str(path.relative_to(folder_path)).replace(os.sep, "/")
+    except ValueError:
+        return False
+    return FileScanner._is_excluded(rel, excluded_patterns or [])
 
 
 def _is_unchanged(indexed: list[tuple[str, dict[str, Any]]], signature: tuple[int, int]) -> bool:
@@ -223,6 +245,13 @@ def run(
             result = converter.convert(file_path)
             if not result.success:
                 msg = f"{file_path}: conversion failed or unsupported format"
+                logger.warning(msg)
+                errors.append(msg)
+                files_failed += 1
+                continue
+
+            if result.metadata.get("degraded") and indexed.get(os.path.normcase(file_path)):
+                msg = f"{file_path}: only partly converted ({result.metadata['degraded']}); kept the previous version"
                 logger.warning(msg)
                 errors.append(msg)
                 files_failed += 1
@@ -353,7 +382,10 @@ def run(
     for file_path in emptied_files:
         stale_ids.extend(cid for cid, _ in indexed.get(os.path.normcase(file_path), []))
 
-    removed_sources = [source for source in indexed if source not in on_disk]
+    removed_sources = [
+        source for source, chunks in indexed.items()
+        if source not in on_disk and _is_removed(chunks[0][1]["source"], folder_path, excluded_patterns)
+    ]
     for source in removed_sources:
         stale_ids.extend(cid for cid, _ in indexed[source])
 

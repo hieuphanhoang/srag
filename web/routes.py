@@ -165,9 +165,11 @@ async def api_remove_folder(folder_path: str):
     folder_id, cfg = _resolve_folder(registry, folder_path)
     store = get_store()
     collection_name = collection_name_for_path(cfg.path)
+    # Unregister first: a task still running for this folder then stops and
+    # cleans up after itself (see IngestQueue._run_task).
+    registry.remove_folder(folder_id)
     if store.collection_exists(collection_name):
         store.delete_collection(collection_name)
-    registry.remove_folder(folder_id)
     return {"removed": True, "path": cfg.path}
 
 
